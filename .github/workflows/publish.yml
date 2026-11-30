@@ -42,10 +42,23 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - name: Build and push image
+      - name: Build and push builder image
         uses: docker/build-push-action@v6
         with:
           context: .
+          target: builder
+          push: true
+          tags: |
+            ghcr.io/ayb/ecom-ruby-base:${{ steps.ruby_version.outputs.version }}-bullseye-builder
+            ghcr.io/ayb/ecom-ruby-base:builder-latest
+          cache-from: type=registry,ref=ghcr.io/ayb/ecom-ruby-base:buildcache
+          cache-to: type=registry,ref=ghcr.io/ayb/ecom-ruby-base:buildcache,mode=max
+
+      - name: Build and push runtime image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: runtime
           push: true
           tags: |
             ghcr.io/ayb/ecom-ruby-base:${{ steps.ruby_version.outputs.version }}-bullseye

@@ -1,5 +1,8 @@
 # syntax=docker/dockerfile:1
-FROM ruby:3.3.5-slim-bullseye
+###############################################################################
+# Stage 1: ruby-base — Debian 11 (Bullseye) + Ruby 3.3.14 + Bundler 4.0.3
+###############################################################################
+FROM ruby:3.3.5-slim-bullseye AS ruby-base
 
 LABEL org.opencontainers.image.source="https://github.com/ayb/ecom-ruby-base"
 LABEL org.opencontainers.image.description="Debian 11 (Bullseye) base image with Ruby 3.3.14 and Bundler 4.0.3"
@@ -74,3 +77,32 @@ RUN set -eux; \
     [ "$(ruby -e 'puts RUBY_VERSION')" = "$RUBY_VERSION" ]
 
 RUN gem install bundler -v "${BUNDLER_VERSION}"
+
+###############################################################################
+# Stage 2: builder — includes compilers and -dev headers for native Ruby gems
+###############################################################################
+FROM ruby-base AS builder
+
+RUN rm -f /etc/apt/apt.conf.d/docker-clean && \
+    apt-get update -qq && \
+    apt-get install -y --no-install-recommends \
+      build-essential gcc g++ git make curl ca-certificates \
+      libpq-dev libxml2-dev libxslt1-dev && \
+    rm -rf /var/lib/apt/lists/*
+
+###############################################################################
+# Stage 3: runtime — lean production runtime (no compilers, no -dev headers)
+###############################################################################
+FROM ruby-base AS runtime
+
+RUN rm -f /etc/apt/apt.conf.d/docker-clean && \
+    apt-get update -qq && \
+    apt-get install -y --no-install-recommends \
+      bash curl ca-certificates file \
+      libpq5 postgresql-client \
+      imagemagick \
+      libxrender1 libxext6 fontconfig \
+      libxml2 libxslt1.1 libjemalloc2 && \
+    rm -rf /var/lib/apt/lists/*
+
+RUN gem install foreman
