@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - '**'
+      - '!master'
+  pull_request:
+    branches:
+      - master
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  pull_request:
+    name: Create Pull Request
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Create Pull Request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL_REQUEST_BRANCH: "master"
+          PULL_REQUEST_TITLE: ${{ github.event.head_commit.message }}
+          PULL_REQUEST_BODY: ${{ github.event.head_commit.message }}
+        run: |
+          branch="${GITHUB_REF_NAME:-${GITHUB_REF#refs/heads/}}"
+          existing_pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --base "$PULL_REQUEST_BRANCH" --head "$branch" --state open --json number --jq '.[0].number')
+          if [ -n "$existing_pr" ]; then
+            echo "Open pull request #$existing_pr already exists for $branch -> $PULL_REQUEST_BRANCH; skipping creation."
+            exit 0
+          fi
+          gh pr create \
+            --repo "$GITHUB_REPOSITORY" \
+            --base "$PULL_REQUEST_BRANCH" \
+            --head "$branch" \
+            --title "$PULL_REQUEST_TITLE" \
+            --body "$PULL_REQUEST_BODY"
+
+  test_build:
+    name: Test Docker Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build test image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: ecom-ruby-base:test
+          cache-from: type=registry,ref=ghcr.io/ayb/ecom-ruby-base:buildcache
+
+      - name: Verify Ruby, Bundler, and native extensions
+        run: |
+          expected_ruby=$(grep -E '^ENV RUBY_VERSION=' Dockerfile | cut -d= -f2)
+          expected_bundler=$(grep -E '^ENV BUNDLER_VERSION=' Dockerfile | cut -d= -f2)
+
+          actual_ruby=$(docker run --rm ecom-ruby-base:test ruby -e 'print RUBY_VERSION')
+          actual_bundler=$(docker run --rm ecom-ruby-base:test bundle -v | awk '{print $3}')
+
+          echo "Ruby: $actual_ruby (expected $expected_ruby)"
+          echo "Bundler: $actual_bundler (expected $expected_bundler)"
+
+          [ "$actual_ruby" = "$expected_ruby" ]
+          [ "$actual_bundler" = "$expected_bundler" ]
+
+          docker run --rm ecom-ruby-base:test ruby -ropenssl -ryaml -rzlib -rpsych -rfiddle -e 'puts "Native extensions OK"'
