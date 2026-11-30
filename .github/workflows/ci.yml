@@ -5,18 +5,14 @@ on:
     branches:
       - '**'
       - '!master'
-  pull_request:
-    branches:
-      - master
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   pull_request:
     name: Create Pull Request
-    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -57,27 +53,40 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Build test image
+      - name: Build builder test image
         uses: docker/build-push-action@v6
         with:
           context: .
+          target: builder
           push: false
           load: true
-          tags: ecom-ruby-base:test
+          tags: ecom-ruby-base:test-builder
           cache-from: type=registry,ref=ghcr.io/ayb/ecom-ruby-base:buildcache
 
-      - name: Verify Ruby, Bundler, and native extensions
+      - name: Build runtime test image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: runtime
+          push: false
+          load: true
+          tags: ecom-ruby-base:test-runtime
+          cache-from: type=registry,ref=ghcr.io/ayb/ecom-ruby-base:buildcache
+
+      - name: Verify Ruby, Bundler, toolchain, and runtime libraries
         run: |
           expected_ruby=$(grep -E '^ENV RUBY_VERSION=' Dockerfile | cut -d= -f2)
           expected_bundler=$(grep -E '^ENV BUNDLER_VERSION=' Dockerfile | cut -d= -f2)
 
-          actual_ruby=$(docker run --rm ecom-ruby-base:test ruby -e 'print RUBY_VERSION')
-          actual_bundler=$(docker run --rm ecom-ruby-base:test bundle -v | awk '{print $3}')
+          for img in ecom-ruby-base:test-builder ecom-ruby-base:test-runtime; do
+            actual_ruby=$(docker run --rm "$img" ruby -e 'print RUBY_VERSION')
+            actual_bundler=$(docker run --rm "$img" bundle -v | awk '{print $NF}')
+            echo "[$img] Ruby: $actual_ruby (expected $expected_ruby), Bundler: $actual_bundler (expected $expected_bundler)"
+            [ "$actual_ruby" = "$expected_ruby" ]
+            [ "$actual_bundler" = "$expected_bundler" ]
+            docker run --rm "$img" ruby -ropenssl -ryaml -rzlib -rpsych -rfiddle -e 'puts "Native extensions OK"'
+          done
 
-          echo "Ruby: $actual_ruby (expected $expected_ruby)"
-          echo "Bundler: $actual_bundler (expected $expected_bundler)"
-
-          [ "$actual_ruby" = "$expected_ruby" ]
-          [ "$actual_bundler" = "$expected_bundler" ]
-
-          docker run --rm ecom-ruby-base:test ruby -ropenssl -ryaml -rzlib -rpsych -rfiddle -e 'puts "Native extensions OK"'
+          # Builder image has compilers; runtime image does not
+          docker run --rm ecom-ruby-base:test-builder sh -c 'command -v gcc && command -v make && command -v git'
+          docker run --rm ecom-ruby-base:test-runtime sh -c 'command -v foreman && command -v psql && command -v convert && ! command -v gcc'
