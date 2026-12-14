@@ -84,8 +84,12 @@ jobs:
             echo "[$img] Ruby: $actual_ruby (expected $expected_ruby), Bundler: $actual_bundler (expected $expected_bundler)"
             [ "$actual_ruby" = "$expected_ruby" ]
             [ "$actual_bundler" = "$expected_bundler" ]
+            docker run --rm "$img" ruby --yjit -e 'raise "YJIT not enabled" unless RubyVM::YJIT.enabled?; puts "YJIT OK"'
             docker run --rm "$img" ruby -ropenssl -ryaml -rzlib -rpsych -rfiddle -e 'puts "Native extensions OK"'
           done
+
+          # Runtime image has YJIT enabled by default via RUBY_YJIT_ENABLE=1
+          docker run --rm ecom-ruby-base:test-runtime ruby -e 'raise "YJIT not enabled by default" unless RubyVM::YJIT.enabled?; puts "Runtime default YJIT OK"'
 
           # Builder image has compilers; runtime image does not
           docker run --rm ecom-ruby-base:test-builder sh -c 'command -v gcc && command -v make && command -v git'

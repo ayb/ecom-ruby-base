@@ -19,7 +19,7 @@ RUN echo "deb http://archive.debian.org/debian bullseye main contrib non-free" >
     echo "deb [check-valid-until=no] http://archive.debian.org/debian-security bullseye-security main contrib non-free" >> /etc/apt/sources.list && \
     echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99no-check-valid-until
 
-# Compile Ruby from official source and purge temporary build dependencies
+# Compile Ruby from official source with YJIT enabled and purge temporary build dependencies
 RUN set -eux; \
     savedAptMark="$(apt-mark showmanual)"; \
     apt-get update -qq; \
@@ -27,6 +27,7 @@ RUN set -eux; \
       autoconf \
       bison \
       ca-certificates \
+      curl \
       dpkg-dev \
       gcc \
       libbz2-dev \
@@ -46,6 +47,11 @@ RUN set -eux; \
       xz-utils \
       zlib1g-dev \
     ; \
+    # Install minimal Rust toolchain temporarily for YJIT (Bullseye's apt rustc 1.48 is too old for Ruby 3.3 YJIT)
+    export RUSTUP_HOME=/tmp/rustup CARGO_HOME=/tmp/cargo; \
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.75.0 --no-modify-path; \
+    export PATH="${CARGO_HOME}/bin:${PATH}"; \
+    rustc --version; \
     wget -O ruby.tar.xz "https://cache.ruby-lang.org/pub/ruby/${RUBY_MAJOR}/ruby-${RUBY_VERSION}.tar.xz"; \
     echo "${RUBY_DOWNLOAD_SHA256} *ruby.tar.xz" | sha256sum --check --strict; \
     mkdir -p /usr/src/ruby; \
@@ -57,11 +63,12 @@ RUN set -eux; \
       --build="$gnuArch" \
       --disable-install-doc \
       --enable-shared \
+      --enable-yjit \
     ; \
     make -j "$(nproc)"; \
     make install; \
     cd /; \
-    rm -r /usr/src/ruby; \
+    rm -rf /usr/src/ruby /tmp/rustup /tmp/cargo; \
     apt-mark auto '.*' > /dev/null; \
     [ -z "$savedAptMark" ] || apt-mark manual $savedAptMark > /dev/null; \
     find /usr/local -type f -executable -not \( -name '*tkinter*' \) -exec ldd '{}' ';' \
@@ -74,9 +81,10 @@ RUN set -eux; \
     ; \
     apt-get purge -y --auto-remove -o APT::AutoRemove::RecommendsImportant=false; \
     rm -rf /var/lib/apt/lists/*; \
-    [ "$(ruby -e 'puts RUBY_VERSION')" = "$RUBY_VERSION" ]
+    [ "$(ruby -e 'puts RUBY_VERSION')" = "$RUBY_VERSION" ]; \
+    [ "$(ruby --yjit -e 'puts RubyVM::YJIT.enabled?')" = "true" ]
 
-RUN gem install bundler -v "${BUNDLER_VERSION}"
+RUN gem install bundler -v "${BUNDLER_VERSION}" --no-document
 
 ###############################################################################
 # Stage 2: builder — includes compilers and -dev headers for native Ruby gems
@@ -105,4 +113,7 @@ RUN rm -f /etc/apt/apt.conf.d/docker-clean && \
       libxml2 libxslt1.1 libjemalloc2 && \
     rm -rf /var/lib/apt/lists/*
 
-RUN gem install foreman
+RUN gem install foreman --no-document
+
+# Enable YJIT by default for all production Ruby processes (web, jobs, console)
+ENV RUBY_YJIT_ENABLE=1
